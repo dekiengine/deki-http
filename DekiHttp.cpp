@@ -46,4 +46,13 @@ IDekiHttpClient::Response PostJson(const std::string& url, const std::string& bo
     return s_Current->PostJson(url, body, headers, timeoutMs);
 }
 
+int Download(const std::string& url, const std::string& path, const IDekiHttpClient::DownloadOptions& options)
+{
+    if (!s_Current || !s_Current->CanDownload())
+    {
+        return -1;
+    }
+    return s_Current->Download(url, path, options);
+}
+
 }  // namespace DekiHttp

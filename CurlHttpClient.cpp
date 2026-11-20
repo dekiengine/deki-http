@@ -3,11 +3,15 @@
 
 #if !defined(_WIN32) && !defined(ESP32) && !defined(ESP_PLATFORM)
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
+#include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -31,8 +35,11 @@ constexpr const char* kStatusMarker = "\n__deki_http_status__:";
 
 /// Runs curl with `args` as its argv (after argv[0]), with no shell, and
 /// collects its output. `stdinData`, when set, is piped to curl's stdin.
-/// Returns true if curl started and exited with 0.
-bool RunCurl(const std::vector<std::string>& args, const std::string* stdinData, std::string& outStdout)
+/// `whileRunning`, when set, is called about ten times a second until curl
+/// ends; returning false stops curl. Returns true if curl started and exited
+/// with 0.
+bool RunCurl(const std::vector<std::string>& args, const std::string* stdinData, std::string& outStdout,
+             const std::function<bool()>* whileRunning = nullptr)
 {
     outStdout.clear();
 
@@ -128,9 +135,29 @@ bool RunCurl(const std::vector<std::string>& args, const std::string* stdinData,
     }
 
     char buffer[4096];
-    ssize_t n;
-    while ((n = read(outPipe[0], buffer, sizeof(buffer))) != 0)
+    bool stopped = false;
+    for (;;)
     {
+        if (whileRunning)
+        {
+            pollfd ready{ outPipe[0], POLLIN, 0 };
+            const int polled = poll(&ready, 1, 100);
+            if (!stopped && !(*whileRunning)())
+            {
+                // Asked to stop: end curl, then read what is left until its end.
+                kill(pid, SIGTERM);
+                stopped = true;
+            }
+            if (polled == 0 || (polled < 0 && errno == EINTR))
+            {
+                continue;
+            }
+        }
+        const ssize_t n = read(outPipe[0], buffer, sizeof(buffer));
+        if (n == 0)
+        {
+            break;
+        }
         if (n < 0)
         {
             if (errno == EINTR)
@@ -146,6 +173,10 @@ bool RunCurl(const std::vector<std::string>& args, const std::string* stdinData,
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
     {
+    }
+    if (stopped)
+    {
+        return false;
     }
 
     if (!WIFEXITED(status))
@@ -262,6 +293,98 @@ IDekiHttpClient::Response CurlHttpClient::PostJson(const std::string& url, const
     return SplitStatus(raw);
 }
 
+bool CurlHttpClient::CanDownload() const
+{
+    return true;
+}
+
+int CurlHttpClient::Download(const std::string& url, const std::string& path, const DownloadOptions& options)
+{
+    const std::string part = path + ".part";
+    unlink(part.c_str());
+    const std::string stallSeconds = std::to_string((options.stallTimeoutMs + 999) / 1000);
+
+    std::vector<std::string> args;
+    args.push_back("-sS");
+    args.push_back("-L");
+    args.push_back("--connect-timeout");
+    args.push_back(stallSeconds);
+    // Below one byte a second for that long is a stall.
+    args.push_back("--speed-limit");
+    args.push_back("1");
+    args.push_back("--speed-time");
+    args.push_back(stallSeconds);
+    if (options.maxBytes > 0)
+    {
+        args.push_back("--max-filesize");
+        args.push_back(std::to_string(options.maxBytes));
+    }
+    args.push_back("--write-out");
+    args.push_back(std::string(kStatusMarker) + "%{http_code}");
+    for (const auto& [name, value] : options.headers)
+    {
+        args.push_back("-H");
+        args.push_back(name + ": " + value);
+    }
+    args.push_back("-o");
+    args.push_back(part);
+    args.push_back("--");
+    args.push_back(url);
+
+    const auto sizeOfPart = [&part]() -> uint64_t
+    {
+        struct stat info{};
+        return stat(part.c_str(), &info) == 0 ? static_cast<uint64_t>(info.st_size) : 0;
+    };
+    uint64_t reported = 0;
+    bool tooLarge = false;
+    const std::function<bool()> watch = [&]()
+    {
+        if (options.cancel && options.cancel->load())
+        {
+            return false;
+        }
+        const uint64_t received = sizeOfPart();
+        if (options.maxBytes > 0 && received > options.maxBytes)
+        {
+            tooLarge = true;
+            return false;
+        }
+        if (options.progress && received != reported)
+        {
+            reported = received;
+            options.progress(received, 0);
+        }
+        return true;
+    };
+
+    std::string raw;
+    const bool ran = RunCurl(args, nullptr, raw, &watch);
+    const Response response = ran ? SplitStatus(raw) : Response{};
+    const uint64_t received = sizeOfPart();
+    if (!ran || response.status < 200 || response.status > 299 || (options.maxBytes > 0 && received > options.maxBytes))
+    {
+        if (tooLarge)
+        {
+            DEKI_LOG_WARNING("[deki-http] %s is larger than %llu bytes; not kept", url.c_str(),
+                             static_cast<unsigned long long>(options.maxBytes));
+        }
+        unlink(part.c_str());
+        return ran ? response.status : -1;
+    }
+    if (options.progress)
+    {
+        options.progress(received, received);
+    }
+    if (std::rename(part.c_str(), path.c_str()) != 0)
+    {
+        DEKI_LOG_WARNING("[deki-http] could not put the download in place at %s: %s", path.c_str(), strerror(errno));
+        unlink(part.c_str());
+        return -1;
+    }
+    return response.status;
+}
+
 #else  // _WIN32, ESP32 or ESP-IDF
 
 // Those platforms have their own client; here this file has only stubs, so
@@ -281,6 +404,16 @@ IDekiHttpClient::Response CurlHttpClient::Get(const std::string&, const HeaderLi
 IDekiHttpClient::Response CurlHttpClient::PostJson(const std::string&, const std::string&, const HeaderList&, uint32_t)
 {
     return {};
+}
+
+bool CurlHttpClient::CanDownload() const
+{
+    return false;
+}
+
+int CurlHttpClient::Download(const std::string&, const std::string&, const DownloadOptions&)
+{
+    return -1;
 }
 
 #endif  // !_WIN32 && !ESP32 && !ESP_PLATFORM

@@ -21,6 +21,10 @@ public:
 
     Response PostJson(const std::string& url, const std::string& body, const HeaderList& headers = {},
                       uint32_t timeoutMs = 15000) override;
+
+    bool CanDownload() const override;
+
+    int Download(const std::string& url, const std::string& path, const DownloadOptions& options = {}) override;
 };
 
 }  // namespace DekiHttp

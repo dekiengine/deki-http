@@ -30,4 +30,9 @@ DEKI_HTTP_API IDekiHttpClient::Response PostJson(const std::string& url, const s
                                                  const IDekiHttpClient::HeaderList& headers = {},
                                                  uint32_t timeoutMs = 15000);
 
+/// Writes the body of `url` to the file `path` as it arrives (see
+/// IDekiHttpClient::Download). -1 without a client, or with one that cannot.
+DEKI_HTTP_API int Download(const std::string& url, const std::string& path,
+                           const IDekiHttpClient::DownloadOptions& options = {});
+
 }  // namespace DekiHttp

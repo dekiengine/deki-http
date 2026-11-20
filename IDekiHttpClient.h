@@ -1,12 +1,38 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>  // uint32_t in the Get/PostJson signatures below
+#include <functional>
 #include <string>
-#include <vector>
 #include <utility>
+#include <vector>
 
 namespace DekiHttp
 {
+
+/// How a download goes (IDekiHttpClient::Download). Every part may be left as
+/// it is. Outside the class, so `= {}` can be its default argument there.
+struct HttpDownloadOptions
+{
+    /// Request headers.
+    std::vector<std::pair<std::string, std::string>> headers;
+
+    /// Give up when nothing arrives for this long. The whole download may
+    /// take longer: a large file on a slow link is not an error.
+    uint32_t stallTimeoutMs = 30000;
+
+    /// Refuse a body larger than this, in bytes; 0 for no limit. A caller that
+    /// knows the size (a store catalog lists it) passes it, so a server cannot
+    /// fill the disk.
+    uint64_t maxBytes = 0;
+
+    /// Called now and then on the downloading thread with the bytes so far and
+    /// the total (0 when the server does not say).
+    std::function<void(uint64_t received, uint64_t total)> progress;
+
+    /// Set to true from any thread to stop the download.
+    const std::atomic<bool>* cancel = nullptr;
+};
 
 /// HTTP client interface.
 ///
@@ -60,6 +86,29 @@ public:
         (void)headers;
         (void)timeoutMs;
         return {};
+    }
+
+    using DownloadOptions = HttpDownloadOptions;
+
+    /// Whether Download() works with this client.
+    virtual bool CanDownload() const { return false; }
+
+    /// Blocking GET that writes the body to the file `path` as it arrives,
+    /// never holding it in memory. The body goes to `path` + ".part" first and
+    /// becomes `path` only when the whole of a 2xx answer arrived; on anything
+    /// else the part file is deleted and `path` is left as it was. The folder
+    /// of `path` must exist.
+    ///
+    /// Returns the status: the HTTP status as sent (the body of a non-2xx
+    /// answer is not kept), or -1 on a transport error, a stall, a cancel, a
+    /// body over `maxBytes`, or a file that could not be written. The default
+    /// returns -1: a client that cannot download says so (CanDownload).
+    virtual int Download(const std::string& url, const std::string& path, const DownloadOptions& options = {})
+    {
+        (void)url;
+        (void)path;
+        (void)options;
+        return -1;
     }
 };
 

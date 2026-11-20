@@ -2,6 +2,9 @@
 #include <deki/LogSystem.h>
 
 #ifdef _WIN32
+#include <algorithm>
+#include <cstdio>
+#include <functional>
 #include <windows.h>
 #include <winhttp.h>
 #endif
@@ -28,11 +31,17 @@ std::wstring Widen(const std::string& s)
     return w;
 }
 
+/// Where the body of an answer goes when it is not kept in the response: each
+/// piece as it arrives, with the total the server announced (0 when it did
+/// not). Returning false stops the request, which then fails.
+using BodySink = std::function<bool(const char* data, size_t size, uint64_t total)>;
+
 /// One request, GET or POST, with the status, as every call needs. `body`
-/// null means no request body.
+/// null means no request body. With `sink` the answer's body goes there
+/// instead of into the response.
 IDekiHttpClient::Response Request(const wchar_t* method, const std::string& url,
                                   const IDekiHttpClient::HeaderList& headers, const std::string* body,
-                                  uint32_t timeoutMs)
+                                  uint32_t timeoutMs, const BodySink* sink = nullptr)
 {
     IDekiHttpClient::Response response;
     const std::wstring wUrl = Widen(url);
@@ -96,11 +105,11 @@ IDekiHttpClient::Response Request(const wchar_t* method, const std::string& url,
         headerBlock += L"Content-Type: application/json\r\n";
     }
 
-    BOOL ok = WinHttpSendRequest(hRequest, headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
-                                 headerBlock.empty() ? 0 : static_cast<DWORD>(-1),
-                                 body ? const_cast<char*>(body->data()) : WINHTTP_NO_REQUEST_DATA,
-                                 body ? static_cast<DWORD>(body->size()) : 0,
-                                 body ? static_cast<DWORD>(body->size()) : 0, 0);
+    BOOL ok =
+        WinHttpSendRequest(hRequest, headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+                           headerBlock.empty() ? 0 : static_cast<DWORD>(-1),
+                           body ? const_cast<char*>(body->data()) : WINHTTP_NO_REQUEST_DATA,
+                           body ? static_cast<DWORD>(body->size()) : 0, body ? static_cast<DWORD>(body->size()) : 0, 0);
     if (ok)
     {
         ok = WinHttpReceiveResponse(hRequest, nullptr);
@@ -116,14 +125,51 @@ IDekiHttpClient::Response Request(const wchar_t* method, const std::string& url,
             response.status = static_cast<int>(status);
         }
 
-        char buffer[4096];
-        DWORD bytesRead = 0;
-        while (WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0)
+        if (sink)
         {
-            response.body.append(buffer, bytesRead);
-            if (response.body.size() > 16 * 1024 * 1024)
+            DWORD length = 0;
+            DWORD lengthSize = sizeof(length);
+            const uint64_t total =
+                WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &length, &lengthSize, WINHTTP_NO_HEADER_INDEX)
+                    ? length
+                    : 0;
+            char buffer[64 * 1024];
+            DWORD bytesRead = 0;
+            for (;;)
             {
-                break;  // 16 MB cap
+                // Only what has arrived: a read asked for more waits until it
+                // fills, which would hold a cancel back until the end.
+                DWORD available = 0;
+                if (!WinHttpQueryDataAvailable(hRequest, &available) ||
+                    !WinHttpReadData(hRequest, buffer, std::min<DWORD>(available, sizeof(buffer)), &bytesRead))
+                {
+                    // A stall past the receive timeout, or a dropped link.
+                    DEKI_LOG_WARNING("[deki-http] Reading %s failed (error %lu)", url.c_str(), GetLastError());
+                    response.status = -1;
+                    break;
+                }
+                if (bytesRead == 0 || !(*sink)(buffer, bytesRead, total))
+                {
+                    if (bytesRead != 0)
+                    {
+                        response.status = -1;
+                    }
+                    break;
+                }
+            }
+        }
+        else
+        {
+            char buffer[4096];
+            DWORD bytesRead = 0;
+            while (WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0)
+            {
+                response.body.append(buffer, bytesRead);
+                if (response.body.size() > 16 * 1024 * 1024)
+                {
+                    break;  // 16 MB cap
+                }
             }
         }
     }
@@ -162,6 +208,78 @@ IDekiHttpClient::Response WinHttpClient::PostJson(const std::string& url, const 
     return Request(L"POST", url, headers, &body, timeoutMs);
 }
 
+bool WinHttpClient::CanDownload() const
+{
+    return true;
+}
+
+int WinHttpClient::Download(const std::string& url, const std::string& path, const DownloadOptions& options)
+{
+    const std::wstring wPath = Widen(path);
+    const std::wstring wPart = wPath + L".part";
+    FILE* file = _wfopen(wPart.c_str(), L"wb");
+    if (!file)
+    {
+        DEKI_LOG_WARNING("[deki-http] cannot write %s.part", path.c_str());
+        return -1;
+    }
+    uint64_t received = 0;
+    bool written = true;
+    bool tooLarge = false;
+    const BodySink sink = [&](const char* data, size_t size, uint64_t total)
+    {
+        if (options.cancel && options.cancel->load())
+        {
+            return false;
+        }
+        received += size;
+        if (options.maxBytes > 0 && (received > options.maxBytes || total > options.maxBytes))
+        {
+            tooLarge = true;
+            return false;
+        }
+        if (std::fwrite(data, 1, size, file) != size)
+        {
+            written = false;
+            return false;
+        }
+        if (options.progress)
+        {
+            options.progress(received, total);
+        }
+        return true;
+    };
+    // The timeouts are per step, so the receive one is how long a stall may last.
+    const Response response = Request(L"GET", url, options.headers, nullptr, options.stallTimeoutMs, &sink);
+    written = std::fclose(file) == 0 && written;
+    if (tooLarge)
+    {
+        DEKI_LOG_WARNING("[deki-http] %s is larger than %llu bytes; not kept", url.c_str(),
+                         static_cast<unsigned long long>(options.maxBytes));
+    }
+    if (!written)
+    {
+        DEKI_LOG_WARNING("[deki-http] could not write all of %s.part", path.c_str());
+    }
+    if (response.status < 200 || response.status > 299 || !written || tooLarge)
+    {
+        DeleteFileW(wPart.c_str());
+        return tooLarge || !written ? -1 : response.status;
+    }
+    if (options.progress)
+    {
+        options.progress(received, received);
+    }
+    if (!MoveFileExW(wPart.c_str(), wPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        DEKI_LOG_WARNING("[deki-http] could not put the download in place at %s (error %lu)", path.c_str(),
+                         GetLastError());
+        DeleteFileW(wPart.c_str());
+        return -1;
+    }
+    return response.status;
+}
+
 #else
 
 std::string WinHttpClient::FetchUrl(const std::string& /*url*/)
@@ -180,6 +298,16 @@ IDekiHttpClient::Response WinHttpClient::PostJson(const std::string&, const std:
 {
     DEKI_LOG_ERROR("[deki-http] WinHttpClient called on non-Windows platform");
     return {};
+}
+
+bool WinHttpClient::CanDownload() const
+{
+    return false;
+}
+
+int WinHttpClient::Download(const std::string&, const std::string&, const DownloadOptions&)
+{
+    return -1;
 }
 
 #endif

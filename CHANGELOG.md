@@ -8,6 +8,16 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Added
+- **Downloads to a file.** `DekiHttp::Download(url, path, options)` writes
+  the body to disk as it arrives, never holding it in memory, with progress,
+  cancel, a size limit (`maxBytes`) and a stall timeout instead of a fixed
+  one. The file appears only when the whole of a 2xx answer arrived; on
+  anything else the old file is left as it was. Both clients have it;
+  `CanDownload()` says whether a client does.
+
 ## 0.40.0
 
 ### Changed
