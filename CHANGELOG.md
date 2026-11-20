@@ -17,6 +17,11 @@ alongside one that has them.
   one. The file appears only when the whole of a 2xx answer arrived; on
   anything else the old file is left as it was. Both clients have it;
   `CanDownload()` says whether a client does.
+- **wget where curl is missing.** On Linux the client runs wget when curl
+  is not installed, as on the stock firmware of Anbernic's handhelds, with
+  the same results: status codes, request headers, redirects, timeouts, JSON
+  POST (up to 100 KB) and downloads with progress, a size limit and cancel.
+  `CurlHttpClient(Tool::Wget)` asks for it by name.
 
 ## 0.40.0
 

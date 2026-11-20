@@ -1,6 +1,7 @@
 // The desktop HTTP client against a real server on localhost: the platform's
 // own client (WinHttpClient on Windows, CurlHttpClient elsewhere), so these are
-// the requests a game makes, minus the internet.
+// the requests a game makes, minus the internet. Elsewhere every test runs
+// twice, with curl and with wget, which a device without curl runs instead.
 //
 // Every client has to fail the same way (IDekiHttpClient): -1 on a transport
 // error, the status as sent otherwise, and FetchUrl empty on anything but 2xx.
@@ -36,11 +37,13 @@ namespace
 
 #ifdef _WIN32
 using PlatformClient = WinHttpClient;
+using ClientParam = int;  // one client
 #else
 using PlatformClient = CurlHttpClient;
+using ClientParam = CurlHttpClient::Tool;
 #endif
 
-class HttpClientTest : public ::testing::Test
+class HttpClientTest : public ::testing::TestWithParam<ClientParam>
 {
 protected:
     void SetUp() override
@@ -134,7 +137,11 @@ protected:
         return bytes;
     }
 
+#ifdef _WIN32
     PlatformClient client;
+#else
+    PlatformClient client{ GetParam() };
+#endif
 
 private:
     httplib::Server m_Server;
@@ -147,55 +154,55 @@ private:
 
 }  // namespace
 
-TEST_F(HttpClientTest, GetReturnsStatusAndBody)
+TEST_P(HttpClientTest, GetReturnsStatusAndBody)
 {
     const auto r = client.Get(Url("/hello"));
     EXPECT_EQ(r.status, 200);
     EXPECT_EQ(r.body, "hello\n200");
 }
 
-TEST_F(HttpClientTest, ANon2xxStatusIsReportedWithItsBody)
+TEST_P(HttpClientTest, ANon2xxStatusIsReportedWithItsBody)
 {
     const auto r = client.Get(Url("/missing"));
     EXPECT_EQ(r.status, 404);
     EXPECT_EQ(r.body, "no such page");
 }
 
-TEST_F(HttpClientTest, AnEmptySuccessIsStillASuccess)
+TEST_P(HttpClientTest, AnEmptySuccessIsStillASuccess)
 {
     const auto r = client.Get(Url("/empty"));
     EXPECT_EQ(r.status, 204);
     EXPECT_EQ(r.body, "");
 }
 
-TEST_F(HttpClientTest, FetchUrlIsEmptyOnAnythingButSuccess)
+TEST_P(HttpClientTest, FetchUrlIsEmptyOnAnythingButSuccess)
 {
     EXPECT_EQ(client.FetchUrl(Url("/hello")), "hello\n200");
     EXPECT_EQ(client.FetchUrl(Url("/missing")), "");
 }
 
-TEST_F(HttpClientTest, RequestHeadersAreSent)
+TEST_P(HttpClientTest, RequestHeadersAreSent)
 {
     const auto r = client.Get(Url("/header"), { { "X-Deki", "engine" } });
     EXPECT_EQ(r.status, 200);
     EXPECT_EQ(r.body, "engine");
 }
 
-TEST_F(HttpClientTest, TheQueryStringIsSent)
+TEST_P(HttpClientTest, TheQueryStringIsSent)
 {
     const auto r = client.Get(Url("/query?q=value"));
     EXPECT_EQ(r.status, 200);
     EXPECT_EQ(r.body, "value");
 }
 
-TEST_F(HttpClientTest, RedirectsAreFollowed)
+TEST_P(HttpClientTest, RedirectsAreFollowed)
 {
     const auto r = client.Get(Url("/moved"));
     EXPECT_EQ(r.status, 200);
     EXPECT_EQ(r.body, "hello\n200");
 }
 
-TEST_F(HttpClientTest, PostJsonSendsTheBodyAsJson)
+TEST_P(HttpClientTest, PostJsonSendsTheBodyAsJson)
 {
     const std::string json = R"({"score":42,"name":"a \"quoted\" name"})";
     const auto r = client.PostJson(Url("/echo"), json);
@@ -203,7 +210,7 @@ TEST_F(HttpClientTest, PostJsonSendsTheBodyAsJson)
     EXPECT_EQ(r.body, "application/json|" + json);
 }
 
-TEST_F(HttpClientTest, NothingListeningIsATransportError)
+TEST_P(HttpClientTest, NothingListeningIsATransportError)
 {
     // Port 1 on localhost: reserved, and nothing listens there.
     const auto r = client.Get("http://127.0.0.1:1/hello", {}, 3000);
@@ -211,7 +218,7 @@ TEST_F(HttpClientTest, NothingListeningIsATransportError)
     EXPECT_EQ(client.FetchUrl("http://127.0.0.1:1/hello"), "");
 }
 
-TEST_F(HttpClientTest, ATimeoutIsATransportError)
+TEST_P(HttpClientTest, ATimeoutIsATransportError)
 {
     // Not timed to the millisecond: WinHTTP was measured ending a 1 s request
     // after about 4 s. What matters is that the call returns as a transport
@@ -259,7 +266,7 @@ void WriteAll(const std::string& path, const std::string& text)
 
 }  // namespace
 
-TEST_F(HttpClientTest, ADownloadIsWrittenToItsFile)
+TEST_P(HttpClientTest, ADownloadIsWrittenToItsFile)
 {
     DownloadFolder folder;
     const std::string path = folder.File("app.zip");
@@ -280,7 +287,7 @@ TEST_F(HttpClientTest, ADownloadIsWrittenToItsFile)
     EXPECT_EQ(progress.back().second, FileBytes().size());
 }
 
-TEST_F(HttpClientTest, AFailedDownloadLeavesTheOldFile)
+TEST_P(HttpClientTest, AFailedDownloadLeavesTheOldFile)
 {
     DownloadFolder folder;
     const std::string path = folder.File("app.zip");
@@ -292,7 +299,7 @@ TEST_F(HttpClientTest, AFailedDownloadLeavesTheOldFile)
     EXPECT_EQ(ReadAll(path), "the old version");
 }
 
-TEST_F(HttpClientTest, ADownloadOverItsLimitIsNotKept)
+TEST_P(HttpClientTest, ADownloadOverItsLimitIsNotKept)
 {
     DownloadFolder folder;
     const std::string path = folder.File("app.zip");
@@ -306,7 +313,7 @@ TEST_F(HttpClientTest, ADownloadOverItsLimitIsNotKept)
     EXPECT_EQ(client.Download(Url("/file"), path, options), 200) << "exactly the limit is fine";
 }
 
-TEST_F(HttpClientTest, ACancelledDownloadLeavesNoFile)
+TEST_P(HttpClientTest, ACancelledDownloadLeavesNoFile)
 {
     DownloadFolder folder;
     const std::string path = folder.File("app.zip");
@@ -321,6 +328,15 @@ TEST_F(HttpClientTest, ACancelledDownloadLeavesNoFile)
     EXPECT_FALSE(std::filesystem::exists(path));
     EXPECT_FALSE(std::filesystem::exists(path + ".part"));
 }
+
+#ifdef _WIN32
+INSTANTIATE_TEST_SUITE_P(WinHttp, HttpClientTest, ::testing::Values(0));
+#else
+INSTANTIATE_TEST_SUITE_P(Programs, HttpClientTest,
+                         ::testing::Values(CurlHttpClient::Tool::Curl, CurlHttpClient::Tool::Wget),
+                         [](const ::testing::TestParamInfo<ClientParam>& info)
+                         { return info.param == CurlHttpClient::Tool::Curl ? "Curl" : "Wget"; });
+#endif
 
 // --- The DekiHttp calls, which go to whichever client is current ---
 
