@@ -52,8 +52,9 @@ public:
 
     struct Response
     {
-        int status = -1;   // HTTP status, or -1 on transport error
-        std::string body;  // response body (may be empty on failure)
+        int status = -1;    // HTTP status, or -1 on transport error
+        std::string body;   // response body (may be empty on failure)
+        std::string error;  // why it failed, in a few words, when the client knows
     };
 
     using HeaderList = std::vector<std::pair<std::string, std::string>>;
