@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.50.0
 
 ### Added
 - **Downloads to a file.** `DekiHttp::Download(url, path, options)` writes
@@ -22,6 +22,10 @@ alongside one that has them.
   the same results: status codes, request headers, redirects, timeouts, JSON
   POST (up to 100 KB) and downloads with progress, a size limit and cancel.
   `CurlHttpClient(Tool::Wget)` asks for it by name.
+
+### Changed
+- `minEngine` 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps
+  this package's previous version.
 
 ## 0.40.0
 
