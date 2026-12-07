@@ -8,6 +8,18 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Added
+- **A size limit for `Get`.** `DekiHttp::GetAtMost(url, maxBytes)` (and
+  `IDekiHttpClient::GetAtMost`) refuses a body larger than `maxBytes` while
+  it arrives, instead of holding all of it first: status -1, no body, and
+  `error` says it was too large. curl is given `--max-filesize` and its
+  output is counted as it comes, so a body with no length is stopped too;
+  wget's output is counted the same way; WinHTTP stops reading at the limit
+  or at a longer announced length. 0 is no limit, the same as `Get`. A client
+  that does not override it (ESP-IDF's) calls `Get` and measures after.
+
 ## 0.50.0
 
 ### Added

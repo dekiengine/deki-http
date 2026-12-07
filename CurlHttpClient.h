@@ -41,6 +41,11 @@ public:
 
     Response Get(const std::string& url, const HeaderList& headers = {}, uint32_t timeoutMs = 15000) override;
 
+    /// curl is told the limit (--max-filesize) and the body is counted as it
+    /// comes, so either program is stopped once past it.
+    Response GetAtMost(const std::string& url, uint64_t maxBytes, const HeaderList& headers = {},
+                       uint32_t timeoutMs = 15000) override;
+
     Response PostJson(const std::string& url, const std::string& body, const HeaderList& headers = {},
                       uint32_t timeoutMs = 15000) override;
 

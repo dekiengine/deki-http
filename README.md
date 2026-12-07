@@ -11,6 +11,14 @@ std::string body = DekiHttp::FetchUrl("http://example.com/api");
 // returns "" if no client is registered or the fetch failed
 ```
 
+An answer from a server not trusted to keep it small is read with a limit,
+and stopped once past it rather than held whole first:
+
+```cpp
+const auto r = DekiHttp::GetAtMost(url, 512 * 1024);
+// larger: r.status is -1 and r.error says so. 0 is no limit, as Get().
+```
+
 A large file goes straight to disk, never whole in memory:
 
 ```cpp

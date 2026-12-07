@@ -202,6 +202,38 @@ IDekiHttpClient::Response WinHttpClient::Get(const std::string& url, const Heade
     return Request(L"GET", url, headers, nullptr, timeoutMs);
 }
 
+IDekiHttpClient::Response WinHttpClient::GetAtMost(const std::string& url, uint64_t maxBytes, const HeaderList& headers,
+                                                   uint32_t timeoutMs)
+{
+    if (maxBytes == 0)
+    {
+        return Get(url, headers, timeoutMs);
+    }
+    std::string body;
+    bool tooLarge = false;
+    const BodySink sink = [&](const char* data, size_t size, uint64_t total)
+    {
+        if (total > maxBytes || body.size() + size > maxBytes)
+        {
+            tooLarge = true;
+            return false;
+        }
+        body.append(data, size);
+        return true;
+    };
+    Response response = Request(L"GET", url, headers, nullptr, timeoutMs, &sink);
+    if (tooLarge)
+    {
+        DEKI_LOG_WARNING("[deki-http] %s is larger than %llu bytes; not read", url.c_str(),
+                         static_cast<unsigned long long>(maxBytes));
+        response = {};
+        response.error = "the answer was too large";
+        return response;
+    }
+    response.body = response.status > 0 ? std::move(body) : std::string();
+    return response;
+}
+
 IDekiHttpClient::Response WinHttpClient::PostJson(const std::string& url, const std::string& body,
                                                   const HeaderList& headers, uint32_t timeoutMs)
 {
@@ -289,6 +321,12 @@ std::string WinHttpClient::FetchUrl(const std::string& /*url*/)
 }
 
 IDekiHttpClient::Response WinHttpClient::Get(const std::string&, const HeaderList&, uint32_t)
+{
+    DEKI_LOG_ERROR("[deki-http] WinHttpClient called on non-Windows platform");
+    return {};
+}
+
+IDekiHttpClient::Response WinHttpClient::GetAtMost(const std::string&, uint64_t, const HeaderList&, uint32_t)
 {
     DEKI_LOG_ERROR("[deki-http] WinHttpClient called on non-Windows platform");
     return {};

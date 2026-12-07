@@ -38,11 +38,17 @@ constexpr const char* kStatusMarker = "\n__deki_http_status__:";
 // RunProgram's results besides the program's own exit code.
 constexpr int kDidNotRun = -1;  // no pipe or fork, or it ended abnormally
 constexpr int kStopped = -2;    // `whileRunning` asked it to stop
+constexpr int kTooLarge = -3;   // it wrote more than `maxStdout`, and was stopped
 constexpr int kNotFound = 127;  // the shell's code for a program not on PATH
 
 // wget's exit code for a server that answered with an error status (4xx,
 // 5xx): the request went through, and the status is what to report.
 constexpr int kWgetServerError = 8;
+
+// curl's exit code for a body over --max-filesize.
+constexpr int kCurlTooLarge = 63;
+
+constexpr const char* kTooLargeError = "the answer was too large";
 
 // A body wget sends as an argument: argv has room for this much in one.
 constexpr size_t kWgetMaxPostBytes = 100 * 1024;
@@ -51,10 +57,12 @@ constexpr size_t kWgetMaxPostBytes = 100 * 1024;
 /// collects what it writes. `outStderr`, when set, gets stderr apart;
 /// otherwise stderr goes to `outStdout` too. `stdinData`, when set, is piped
 /// to its stdin. `whileRunning`, when set, is called about ten times a second
-/// until the program ends; returning false stops it. Returns the exit code,
-/// kDidNotRun or kStopped.
+/// until the program ends; returning false stops it. `maxStdout`, when not 0,
+/// stops it once it has written more than that to stdout. Returns the exit
+/// code, kDidNotRun, kStopped or kTooLarge.
 int RunProgram(const char* program, const std::vector<std::string>& args, const std::string* stdinData,
-               std::string& outStdout, std::string* outStderr, const std::function<bool()>* whileRunning = nullptr)
+               std::string& outStdout, std::string* outStderr, const std::function<bool()>* whileRunning = nullptr,
+               size_t maxStdout = 0)
 {
     outStdout.clear();
     if (outStderr)
@@ -169,6 +177,7 @@ int RunProgram(const char* program, const std::vector<std::string>& args, const 
     // the program while the other is waited on.
     char buffer[4096];
     bool stopped = false;
+    bool tooLarge = false;
     bool outOpen = true;
     bool errOpen = outStderr != nullptr;
     while (outOpen || errOpen)
@@ -196,9 +205,20 @@ int RunProgram(const char* program, const std::vector<std::string>& args, const 
                 continue;
             }
             const ssize_t n = read(ready[i].fd, buffer, sizeof(buffer));
-            if (n > 0)
+            if (n > 0 && i == 0 && tooLarge)
+            {
+                // Past the limit: what is left is read and dropped, so the
+                // program is not held up writing it while it ends.
+            }
+            else if (n > 0)
             {
                 (i == 0 ? outStdout : *outStderr).append(buffer, static_cast<size_t>(n));
+                if (i == 0 && maxStdout > 0 && outStdout.size() > maxStdout)
+                {
+                    kill(pid, SIGTERM);
+                    tooLarge = true;
+                    outStdout.clear();
+                }
             }
             else if (n == 0 || errno != EINTR)
             {
@@ -215,6 +235,10 @@ int RunProgram(const char* program, const std::vector<std::string>& args, const 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
     {
+    }
+    if (tooLarge)
+    {
+        return kTooLarge;
     }
     if (stopped)
     {
@@ -334,8 +358,19 @@ void AppendWgetArgs(std::vector<std::string>& args, const IDekiHttpClient::Heade
     }
 }
 
-/// Runs a wget request whose body comes back on stdout.
-IDekiHttpClient::Response RunWget(std::vector<std::string>& args, const std::string& url)
+/// The answer for a body over the limit a caller set.
+IDekiHttpClient::Response TooLarge(const std::string& url, uint64_t maxBytes)
+{
+    DEKI_LOG_WARNING("[deki-http] %s is larger than %llu bytes; not read", url.c_str(),
+                     static_cast<unsigned long long>(maxBytes));
+    IDekiHttpClient::Response r;
+    r.error = kTooLargeError;
+    return r;
+}
+
+/// Runs a wget request whose body comes back on stdout, stopped once the
+/// body is past `maxBytes` (0: no limit).
+IDekiHttpClient::Response RunWget(std::vector<std::string>& args, const std::string& url, uint64_t maxBytes = 0)
 {
     args.push_back("--output-document=-");
     args.push_back("--content-on-error");  // the body of a 404 too, as curl gives it
@@ -344,7 +379,11 @@ IDekiHttpClient::Response RunWget(std::vector<std::string>& args, const std::str
 
     std::string body;
     std::string serverResponse;
-    const int code = RunProgram("wget", args, nullptr, body, &serverResponse);
+    const int code = RunProgram("wget", args, nullptr, body, &serverResponse, nullptr, static_cast<size_t>(maxBytes));
+    if (code == kTooLarge)
+    {
+        return TooLarge(url, maxBytes);
+    }
     if (code != 0 && code != kWgetServerError)
     {
         LogFailedRun("wget", code, serverResponse);
@@ -402,25 +441,46 @@ std::string CurlHttpClient::FetchUrl(const std::string& url)
 
 IDekiHttpClient::Response CurlHttpClient::Get(const std::string& url, const HeaderList& headers, uint32_t timeoutMs)
 {
+    return GetAtMost(url, 0, headers, timeoutMs);
+}
+
+IDekiHttpClient::Response CurlHttpClient::GetAtMost(const std::string& url, uint64_t maxBytes,
+                                                    const HeaderList& headers, uint32_t timeoutMs)
+{
     std::vector<std::string> args;
     if (Program() == Tool::Wget)
     {
         AppendWgetArgs(args, headers, timeoutMs);
-        return RunWget(args, url);
+        Response r = RunWget(args, url, maxBytes);
+        return maxBytes > 0 && r.body.size() > maxBytes ? TooLarge(url, maxBytes) : r;
     }
 
     AppendCurlArgs(args, headers, timeoutMs);
+    if (maxBytes > 0)
+    {
+        // curl stops at a length the server announces past it; a body with no
+        // length is counted below as it comes.
+        args.push_back("--max-filesize");
+        args.push_back(std::to_string(maxBytes));
+    }
     args.push_back("--");  // no more flags; a URL starting with '-' is still a URL
     args.push_back(url);
 
+    // The body, then the status curl writes after it.
+    const size_t maxOutput = maxBytes > 0 ? static_cast<size_t>(maxBytes) + std::strlen(kStatusMarker) + 3 : 0;
     std::string raw;
-    const int code = RunProgram("curl", args, nullptr, raw, nullptr);
+    const int code = RunProgram("curl", args, nullptr, raw, nullptr, nullptr, maxOutput);
+    if (code == kTooLarge || code == kCurlTooLarge)
+    {
+        return TooLarge(url, maxBytes);
+    }
     if (code != 0)
     {
         LogFailedRun("curl", code, raw);
         return {};  // status -1, empty body
     }
-    return SplitStatus(raw);
+    Response r = SplitStatus(raw);
+    return maxBytes > 0 && r.body.size() > maxBytes ? TooLarge(url, maxBytes) : r;
 }
 
 IDekiHttpClient::Response CurlHttpClient::PostJson(const std::string& url, const std::string& body,
@@ -588,6 +648,11 @@ std::string CurlHttpClient::FetchUrl(const std::string& /*url*/)
 }
 
 IDekiHttpClient::Response CurlHttpClient::Get(const std::string&, const HeaderList&, uint32_t)
+{
+    return {};
+}
+
+IDekiHttpClient::Response CurlHttpClient::GetAtMost(const std::string&, uint64_t, const HeaderList&, uint32_t)
 {
     return {};
 }

@@ -19,6 +19,11 @@ public:
 
     Response Get(const std::string& url, const HeaderList& headers = {}, uint32_t timeoutMs = 15000) override;
 
+    /// Stops reading once the body, or the length the server announces, is
+    /// past the limit.
+    Response GetAtMost(const std::string& url, uint64_t maxBytes, const HeaderList& headers = {},
+                       uint32_t timeoutMs = 15000) override;
+
     Response PostJson(const std::string& url, const std::string& body, const HeaderList& headers = {},
                       uint32_t timeoutMs = 15000) override;
 

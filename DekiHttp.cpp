@@ -36,6 +36,16 @@ IDekiHttpClient::Response Get(const std::string& url, const IDekiHttpClient::Hea
     return s_Current->Get(url, headers, timeoutMs);
 }
 
+IDekiHttpClient::Response GetAtMost(const std::string& url, uint64_t maxBytes,
+                                    const IDekiHttpClient::HeaderList& headers, uint32_t timeoutMs)
+{
+    if (!s_Current)
+    {
+        return {};
+    }
+    return s_Current->GetAtMost(url, maxBytes, headers, timeoutMs);
+}
+
 IDekiHttpClient::Response PostJson(const std::string& url, const std::string& body,
                                    const IDekiHttpClient::HeaderList& headers, uint32_t timeoutMs)
 {

@@ -175,6 +175,32 @@ TEST_P(HttpClientTest, AnEmptySuccessIsStillASuccess)
     EXPECT_EQ(r.body, "");
 }
 
+TEST_P(HttpClientTest, GetAtMostRefusesABodyOverItsLimit)
+{
+    const auto large = client.GetAtMost(Url("/file"), 100 * 1024);
+    EXPECT_EQ(large.status, -1);
+    EXPECT_EQ(large.body, "");
+    EXPECT_FALSE(large.error.empty());
+
+    // No length: stopped as it comes, not once all of it is here.
+    const auto started = std::chrono::steady_clock::now();
+    const auto trickle = client.GetAtMost(Url("/trickle"), 100 * 1024);
+    EXPECT_EQ(trickle.status, -1);
+    EXPECT_EQ(trickle.body, "");
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(1200))
+        << "75 pieces of 20 ms each would take 1.5 s; the limit is past the 25th";
+
+    const auto exact = client.GetAtMost(Url("/file"), FileBytes().size());
+    EXPECT_EQ(exact.status, 200) << "exactly the limit is fine";
+    EXPECT_EQ(exact.body, FileBytes());
+    const auto none = client.GetAtMost(Url("/hello"), 0);
+    EXPECT_EQ(none.status, 200) << "0 is no limit";
+    EXPECT_EQ(none.body, "hello\n200");
+    const auto missing = client.GetAtMost(Url("/missing"), 100);
+    EXPECT_EQ(missing.status, 404);
+    EXPECT_EQ(missing.body, "no such page");
+}
+
 TEST_P(HttpClientTest, FetchUrlIsEmptyOnAnythingButSuccess)
 {
     EXPECT_EQ(client.FetchUrl(Url("/hello")), "hello\n200");
@@ -410,7 +436,20 @@ TEST(DekiHttp, CallsGoToTheCurrentClient)
     EXPECT_EQ(p.status, 201);
     EXPECT_EQ(rec.lastBody, "{}");
     EXPECT_EQ(rec.lastTimeout, 15000u);  // the default
+
+    // A client without its own GetAtMost: Get, measured after.
+    const auto small = GetAtMost("u4", 3, { { "C", "d" } }, 4321);
+    EXPECT_EQ(small.status, 200);
+    EXPECT_EQ(small.body, "got");
+    EXPECT_EQ(rec.lastUrl, "u4");
+    EXPECT_EQ(rec.lastTimeout, 4321u);
+    const auto large = GetAtMost("u5", 2);
+    EXPECT_EQ(large.status, -1);
+    EXPECT_EQ(large.body, "");
+    EXPECT_FALSE(large.error.empty());
+    EXPECT_EQ(GetAtMost("u6", 0).status, 200);
     SetCurrent(nullptr);
+    EXPECT_EQ(GetAtMost("u7", 10).status, -1);
 }
 
 TEST(DekiHttp, TheInterfaceDefaultsFailVisibly)

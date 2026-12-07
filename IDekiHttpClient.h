@@ -76,6 +76,25 @@ public:
         return r;
     }
 
+    /// Get() refusing a body larger than `maxBytes`: status -1, no body, and
+    /// `error` says it was too large. 0 means no limit, as Get(). For an
+    /// answer from a server not trusted to keep it small (a store's catalog).
+    ///
+    /// The default calls Get() and measures the body after, so all of it is
+    /// held first; the clients in this package and Tactility's override it to
+    /// stop reading once past the limit.
+    virtual Response GetAtMost(const std::string& url, uint64_t maxBytes, const HeaderList& headers = {},
+                               uint32_t timeoutMs = 15000)
+    {
+        Response r = Get(url, headers, timeoutMs);
+        if (maxBytes > 0 && r.body.size() > maxBytes)
+        {
+            r = {};
+            r.error = "the answer was too large";
+        }
+        return r;
+    }
+
     /// Blocking POST of a JSON body; implementations set Content-Type:
     /// application/json. The default returns a transport error, so a client
     /// that does not override it fails visibly instead of seeming to succeed.

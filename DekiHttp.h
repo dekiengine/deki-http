@@ -26,6 +26,12 @@ DEKI_HTTP_API std::string FetchUrl(const std::string& url);
 DEKI_HTTP_API IDekiHttpClient::Response Get(const std::string& url, const IDekiHttpClient::HeaderList& headers = {},
                                             uint32_t timeoutMs = 15000);
 
+/// Get, refusing a body larger than `maxBytes` as it arrives (see
+/// IDekiHttpClient::GetAtMost). 0 means no limit.
+DEKI_HTTP_API IDekiHttpClient::Response GetAtMost(const std::string& url, uint64_t maxBytes,
+                                                  const IDekiHttpClient::HeaderList& headers = {},
+                                                  uint32_t timeoutMs = 15000);
+
 DEKI_HTTP_API IDekiHttpClient::Response PostJson(const std::string& url, const std::string& body,
                                                  const IDekiHttpClient::HeaderList& headers = {},
                                                  uint32_t timeoutMs = 15000);
