@@ -20,6 +20,10 @@ alongside one that has them.
   or at a longer announced length. 0 is no limit, the same as `Get`. A client
   that does not override it (ESP-IDF's) calls `Get` and measures after.
 
+### Changed
+- Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
+  place of `(void)x`, `()` in place of `(void)` in parameter lists.
+
 ## 0.50.0
 
 ### Added

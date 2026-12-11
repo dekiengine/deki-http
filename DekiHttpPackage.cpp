@@ -21,7 +21,7 @@ using namespace DekiHttp;
 
 extern "C"
 {
-    DEKI_HTTP_API int DekiHttpEnsureRegistered(void)
+    DEKI_HTTP_API int DekiHttpEnsureRegistered()
     {
         if (s_HttpRegistered)
         {
@@ -32,11 +32,11 @@ extern "C"
         return ::DekiHttpGetAutoComponentCount();
     }
 
-    DEKI_PLUGIN_API const char* DekiPluginGetName(void)
+    DEKI_PLUGIN_API const char* DekiPluginGetName()
     {
         return "Deki HTTP Package";
     }
-    DEKI_PLUGIN_API const char* DekiPluginGetVersion(void)
+    DEKI_PLUGIN_API const char* DekiPluginGetVersion()
     {
 #ifdef DEKI_PACKAGE_VERSION
         return DEKI_PACKAGE_VERSION;
@@ -44,16 +44,16 @@ extern "C"
         return "0.0.0-dev";
 #endif
     }
-    DEKI_PLUGIN_API int DekiPluginInit(void)
+    DEKI_PLUGIN_API int DekiPluginInit()
     {
         return 0;
     }
-    DEKI_PLUGIN_API void DekiPluginShutdown(void)
+    DEKI_PLUGIN_API void DekiPluginShutdown()
     {
         s_HttpRegistered = false;
         DekiHttp::SetCurrent(nullptr);
     }
-    DEKI_PLUGIN_API int DekiPluginGetComponentCount(void)
+    DEKI_PLUGIN_API int DekiPluginGetComponentCount()
     {
         return ::DekiHttpGetAutoComponentCount();
     }
@@ -61,7 +61,7 @@ extern "C"
     {
         return ::DekiHttpGetAutoComponentMeta(index);
     }
-    DEKI_PLUGIN_API void DekiPluginRegisterComponents(void)
+    DEKI_PLUGIN_API void DekiPluginRegisterComponents()
     {
         DekiHttpEnsureRegistered();
     }

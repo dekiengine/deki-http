@@ -66,10 +66,9 @@ public:
     /// Blocking GET with request headers. The default calls FetchUrl(),
     /// ignores the headers, and reports 200 or -1; real HTTP stacks override it
     /// to give the status, body and headers.
-    virtual Response Get(const std::string& url, const HeaderList& headers = {}, uint32_t timeoutMs = 15000)
+    virtual Response Get(const std::string& url, [[maybe_unused]] const HeaderList& headers = {},
+                         [[maybe_unused]] uint32_t timeoutMs = 15000)
     {
-        (void)headers;
-        (void)timeoutMs;
         Response r;
         r.body = FetchUrl(url);
         r.status = r.body.empty() ? -1 : 200;
@@ -98,13 +97,10 @@ public:
     /// Blocking POST of a JSON body; implementations set Content-Type:
     /// application/json. The default returns a transport error, so a client
     /// that does not override it fails visibly instead of seeming to succeed.
-    virtual Response PostJson(const std::string& url, const std::string& body, const HeaderList& headers = {},
-                              uint32_t timeoutMs = 15000)
+    virtual Response PostJson([[maybe_unused]] const std::string& url, [[maybe_unused]] const std::string& body,
+                              [[maybe_unused]] const HeaderList& headers = {},
+                              [[maybe_unused]] uint32_t timeoutMs = 15000)
     {
-        (void)url;
-        (void)body;
-        (void)headers;
-        (void)timeoutMs;
         return {};
     }
 
@@ -123,11 +119,9 @@ public:
     /// answer is not kept), or -1 on a transport error, a stall, a cancel, a
     /// body over `maxBytes`, or a file that could not be written. The default
     /// returns -1: a client that cannot download says so (CanDownload).
-    virtual int Download(const std::string& url, const std::string& path, const DownloadOptions& options = {})
+    virtual int Download([[maybe_unused]] const std::string& url, [[maybe_unused]] const std::string& path,
+                         [[maybe_unused]] const DownloadOptions& options = {})
     {
-        (void)url;
-        (void)path;
-        (void)options;
         return -1;
     }
 };
